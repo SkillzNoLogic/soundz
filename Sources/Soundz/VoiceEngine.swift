@@ -10,21 +10,38 @@ enum VoiceBands {
 }
 
 /// Carries mono audio from the microphone's clock to the output device's clock without locks.
-/// The two clocks drift, so the reader speeds up or slows down by a fraction of a percent to stay in step.
+///
+/// The two clocks drift, so the reader runs a hair faster or slower to stay in step. The correction is deliberately very
+/// slow: reacting to each burst from a Bluetooth mic would be heard as a wobble in the voice.
 final class VoiceRing: @unchecked Sendable {
-    private static let capacity = 1 << 16
+    private static let capacity = 1 << 16, taps = 16, phases = 512
     private let data: UnsafeMutablePointer<Float>
+    private let sinc: UnsafeMutablePointer<Float>
     private let written = Atomic<Int>(0)
-    private let target: Float                       // samples kept in hand: 40 ms
+    private let rate: Float
     // Reader-only state
+    private var target: Float                       // samples kept in hand; grows if the mic turns out to be erratic
     private var position = 0.0, fill: Float = 0, primed = false
 
     init(rate: Double) {
+        self.rate = Float(rate)
+        target = Float(rate * 0.05)
         data = .allocate(capacity: Self.capacity)
         data.initialize(repeating: 0, count: Self.capacity)
-        target = Float(rate * 0.04)
+        // Windowed-sinc interpolation. Plain linear interpolation dulls and roughens "s" sounds at 24 kHz.
+        sinc = .allocate(capacity: Self.taps * Self.phases)
+        for p in 0..<Self.phases {
+            var row = (0..<Self.taps).map { k -> Double in
+                let x = Double(k - Self.taps / 2 + 1) - Double(p) / Double(Self.phases)
+                let window = pow(cos(.pi * x / Double(Self.taps + 1)), 2)
+                return (x == 0 ? 1 : sin(.pi * x) / (.pi * x)) * window
+            }
+            let sum = row.reduce(0, +)
+            row = row.map { $0 / sum }
+            for k in 0..<Self.taps { sinc[p * Self.taps + k] = Float(row[k]) }
+        }
     }
-    deinit { data.deallocate() }
+    deinit { data.deallocate(); sinc.deallocate() }
 
     func write(_ source: UnsafePointer<Float>, _ frames: Int, stride: Int) {
         let start = written.load(ordering: .relaxed)
@@ -33,26 +50,28 @@ final class VoiceRing: @unchecked Sendable {
     }
 
     func read(_ out: UnsafeMutablePointer<Float>, _ frames: Int) {
-        let end = written.load(ordering: .acquiring)
-        var available = Float(Double(end) - position)
-        let wanted = target + Float(frames)
-        if !primed || available > wanted * 4 {      // starting, or fell far behind: jump to the newest audio
-            guard Float(end) >= wanted, primed || available >= wanted else { return silence(out, frames) }
-            position = Double(end) - Double(wanted)
-            available = wanted
-            fill = wanted
+        let end = Double(written.load(ordering: .acquiring)), n = Double(frames)
+        if !primed || end - position - n > Double(target + rate * 0.3) {     // starting, or fell far behind
+            guard end >= Double(target) + n else { return silence(out, frames) }
+            position = end - Double(target) - n
+            fill = target
             primed = true
         }
-        if available < Float(frames) * 1.01 + 2 {   // ran dry: refill before playing again
+        let left = end - position - n
+        if left < Double(Self.taps) + n * 0.01 {    // ran dry: keep more in hand from now on, and refill first
             primed = false
+            target = min(target * 1.5, rate * 0.25)
             return silence(out, frames)
         }
-        fill += 0.02 * (available - fill)
-        let step = 1 + Double(max(-0.005, min(0.005, (fill - wanted) / wanted * 0.02)))
+        let seconds = Float(frames) / rate
+        fill += min(1, seconds / 3) * (Float(left) - fill)
+        let step = 1 + Double(max(-0.003, min(0.003, (fill - target) / (rate * 10))))
         for i in 0..<frames {
-            let index = Int(position), t = Float(position - Double(index))
-            let a = data[index & (Self.capacity - 1)], b = data[(index + 1) & (Self.capacity - 1)]
-            out[i] = a + (b - a) * t
+            let index = Int(position)
+            let row = sinc + Int((position - Double(index)) * Double(Self.phases)) * Self.taps
+            var sum: Float = 0
+            for k in 0..<Self.taps { sum += row[k] * data[(index + k - Self.taps / 2 + 1) & (Self.capacity - 1)] }
+            out[i] = sum
             position += step
         }
     }
@@ -236,6 +255,7 @@ final class VoiceChain: @unchecked Sendable {
         // Leave headroom so boosts change the tone more than the volume.
         eq.globalGain = Self.headroom(s.gains)
         pitch.pitch = s.pitch * 100
+        pitch.overlap = 16                          // smoother than the default 8 on voices
         pitch.bypass = s.pitch == 0
     }
     static func headroom(_ gains: [Float]) -> Float { -max(0, gains.max() ?? 0) / 2 }

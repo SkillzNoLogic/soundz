@@ -13,10 +13,10 @@ struct VoicePreset: Identifiable {
     let id: String, gains: [Float], pitch: Float
     static let all: [VoicePreset] = [
         .init(id: "Natural", gains: [0, 0, 0, 0, 0, 0, 0, 0], pitch: 0),
-        .init(id: "Deep", gains: [2, 6, 3, -2, -2, 1, 1, 0], pitch: -2),
+        .init(id: "Deep", gains: [2, 6, 3, -2, -2, 1, 1, 0], pitch: 0),
         .init(id: "Warm", gains: [-2, 3, 4, 0, -2, 0, -1, -2], pitch: 0),
         .init(id: "Clear", gains: [-10, -3, -2, -3, 0, 4, 4, 2], pitch: 0),
-        .init(id: "Radio", gains: [-4, 5, 1, -4, 0, 4, 5, 3], pitch: -0.5),
+        .init(id: "Radio", gains: [-4, 5, 1, -4, 0, 4, 5, 3], pitch: 0),
         .init(id: "Phone", gains: [-12, -12, -8, 3, 8, 6, -12, -12], pitch: 0),
         .init(id: "High", gains: [-8, -5, -1, 0, 1, 2, 3, 2], pitch: 4),
     ]
@@ -56,11 +56,17 @@ struct VoicePreset: Identifiable {
 
     @ObservationIgnored private var recording: VoiceSample?
     @ObservationIgnored private var player: VoiceChain?
+    @ObservationIgnored private var playerDevice = AudioObjectID(0)
     @ObservationIgnored private var sampleTask: Task<Void, Never>?
 
     init() {
         let saved = UserDefaults.standard.data(forKey: "voice").flatMap { try? JSONDecoder().decode(VoiceProfile.self, from: $0) }
-        profile = saved.flatMap { $0.gains.count == VoiceBands.count ? $0 : nil } ?? VoiceProfile()
+        var profile = saved.flatMap { $0.gains.count == VoiceBands.count ? $0 : nil } ?? VoiceProfile()
+        // In 1.0 these presets also shifted the pitch, which sounded artificial.
+        for (id, pitch) in [("Deep", -2), ("Radio", -0.5)] as [(String, Float)] where profile.pitch == pitch {
+            if VoicePreset.all.contains(where: { $0.id == id && $0.gains == profile.gains }) { profile.pitch = 0 }
+        }
+        self.profile = profile
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.reconcile() }
         }
@@ -90,6 +96,7 @@ struct VoicePreset: Identifiable {
         let mics = devices.filter { $0.hasInput && !$0.isVirtual }
         let feed = MicDriver.feed()
         if mics != microphones { microphones = mics }
+        if sample == .playing, let output = HAL.defaultOutput()?.id, output != playerDevice { play() }
         if busy || installing { return }
 
         let access = AVCaptureDevice.authorizationStatus(for: .audio)
@@ -219,6 +226,7 @@ struct VoicePreset: Identifiable {
         recording.rewind()
         do {
             player = try VoiceChain(rate: recording.rate, device: output.id, settings: profile) { recording.read($0, $1) }
+            playerDevice = output.id
             sample = .playing
         } catch { sample = .ready; sampleError = error.localizedDescription }
     }

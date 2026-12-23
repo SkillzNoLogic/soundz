@@ -28,7 +28,7 @@ enum HAL {
 
     struct Device: Identifiable, Equatable {
         let id: AudioObjectID, uid: String, name: String
-        let hasInput: Bool, hasOutput: Bool, isVirtual: Bool
+        let hasInput: Bool, hasOutput: Bool, isVirtual: Bool, isBluetooth: Bool
     }
 
     static func devices() -> [Device] {
@@ -39,10 +39,19 @@ enum HAL {
                 var addr = address(kAudioDevicePropertyStreams, scope), size: UInt32 = 0
                 return AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr && size > 0
             }
+            let transport = get(id, address(kAudioDevicePropertyTransportType), UInt32(0))
             return Device(id: id, uid: uid, name: name,
                           hasInput: streams(kAudioObjectPropertyScopeInput), hasOutput: streams(kAudioObjectPropertyScopeOutput),
-                          isVirtual: get(id, address(kAudioDevicePropertyTransportType), UInt32(0)) == kAudioDeviceTransportTypeVirtual)
+                          isVirtual: transport == kAudioDeviceTransportTypeVirtual,
+                          isBluetooth: transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE)
         }
+    }
+
+    /// Switches the whole Mac to this output, exactly like choosing it in Control Center.
+    static func setDefaultOutput(_ device: AudioObjectID) throws {
+        var addr = address(kAudioHardwarePropertyDefaultOutputDevice), id = device
+        let status = AudioObjectSetPropertyData(system, &addr, 0, nil, UInt32(MemoryLayout<AudioObjectID>.size), &id)
+        if status != noErr { throw TapError(step: "switch the output device", status: status) }
     }
 
     static func string(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) -> String? {

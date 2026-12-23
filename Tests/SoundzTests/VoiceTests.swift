@@ -99,3 +99,54 @@ private let virtualDevices = HAL.devices().filter { $0.isVirtual && $0.hasInput 
     print("ROUTE rate \(capture.rate) heard \(heard.value) played \(played.value)")
     #expect(heard.value > Float(capture.rate) && played.value > Float(capture.rate))
 }
+
+struct MicCase: Sendable { var rate = 48000.0, burst = 512, drift = 1.0, jitter = 0.0, hz = 300.0, limit = -50.0 }
+
+/// Everything in the output that isn't the tone, in dB relative to it: wobble, roughness and dropouts all show up here.
+@Test(arguments: [
+    MicCase(), MicCase(drift: 1.0003), MicCase(drift: 0.9997), MicCase(rate: 24000, burst: 480),
+    MicCase(rate: 24000, burst: 1024), MicCase(rate: 24000, burst: 1024, hz: 5000), MicCase(rate: 24000, burst: 480, drift: 1.0003, hz: 5000),
+    MicCase(rate: 24000, burst: 480, jitter: 0.06, limit: -45),          // AirPods: packets arrive up to 60 ms late
+]) func voiceStaysClean(_ c: MicCase) {
+    let ring = VoiceRing(rate: c.rate), n = 256
+    var random = SystemRandomNumberGenerator()
+    var out: [Float] = [], block = [Float](repeating: 0, count: n), chunk = [Float](repeating: 0, count: c.burst)
+    var written = 0, due = 0.0
+    while Double(out.count) < c.rate * 40 {
+        let now = Double(out.count) / c.rate
+        while due <= now {
+            for i in 0..<c.burst { chunk[i] = 0.3 * Float(sin(2 * .pi * c.hz * Double(written + i) / c.rate)) }
+            ring.write(chunk, c.burst, stride: 1)
+            written += c.burst
+            due = Double(written) / c.rate / c.drift + (c.jitter > 0 ? Double.random(in: 0...c.jitter, using: &random) : 0)
+        }
+        ring.read(&block, n)
+        out += block
+    }
+    let tail = Array(out.suffix(Int(c.rate * 15))), w = Int(c.rate / 10)
+    /// Exact least-squares fit of a tone at `f`: its two amplitudes, the energy, and the energy left unexplained.
+    func fit(_ start: Int, _ count: Int, _ f: Double) -> (c: Double, s: Double, energy: Double, rest: Double) {
+        var xc = 0.0, xs = 0.0, cc = 0.0, ss = 0.0, cs = 0.0, e = 0.0
+        for i in 0..<count {
+            let x = Double(tail[start + i]), p = 2 * .pi * f * Double(i) / c.rate, u = cos(p), v = sin(p)
+            xc += x * u; xs += x * v; cc += u * u; ss += v * v; cs += u * v; e += x * x
+        }
+        let det = cc * ss - cs * cs, a = (xc * ss - xs * cs) / det, b = (xs * cc - xc * cs) / det
+        return (a, b, e, e - a * xc - b * xs)
+    }
+    var junk = 0.0, total = 0.0, pitches: [Double] = []
+    for start in stride(from: 0, to: tail.count - w, by: w) {
+        // Find the tone's exact pitch in this window from how its phase moves between the two halves.
+        let half = w / 2, one = fit(start, half, c.hz), two = fit(start + half, half, c.hz)
+        let turn = atan2(-two.s, two.c) - atan2(-one.s, one.c) - 2 * .pi * c.hz * Double(half) / c.rate
+        let f = c.hz + remainder(turn, 2 * .pi) / (2 * .pi * Double(half) / c.rate)
+        let best = fit(start, w, f)
+        junk += max(best.rest, 0)
+        total += best.energy
+        pitches.append(1200 * log2(f / c.hz))
+    }
+    let db = 10 * log10(max(junk, 1e-12) / total)
+    let wander = pitches.max()! - pitches.min()!            // in cents; people notice roughly 5
+    print("CLEAN \(c.rate) burst \(c.burst) drift \(c.drift) jitter \(c.jitter) \(c.hz) Hz: \(db) dB, wander \(wander) cents")
+    #expect(db < c.limit && wander < 1)
+}

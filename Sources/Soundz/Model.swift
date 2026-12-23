@@ -27,6 +27,14 @@ struct Profile: Codable, Equatable {
         }
     }
 
+    private(set) var outputs: [HAL.Device] = []
+    private(set) var output: AudioObjectID = 0
+
+    func choose(output id: AudioObjectID) {
+        do { try HAL.setDefaultOutput(id) } catch { status = .failed(error.localizedDescription) }
+        reconcile()
+    }
+
     // Hearing test
     private(set) var order: [Int] = []
     private(set) var position = 0
@@ -82,6 +90,9 @@ struct Profile: Codable, Equatable {
     /// which also covers device switches, sample-rate changes and waking from sleep.
     private func reconcile() {
         let output = HAL.defaultOutput()
+        let available = HAL.devices().filter(\.hasOutput)
+        if available != outputs { outputs = available }
+        if let id = output?.id, id != self.output { self.output = id }
         if let output, output.uid == profile.testDevice, let then = profile.testVolumeDB, let now = HAL.volumeDB(output.id) {
             shared.volumeOffset.value = now - then
         } else {

@@ -132,19 +132,32 @@ private struct MainView: View {
             }
             // Pauses by itself when the window is hidden.
             TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
-                VStack(spacing: 18) {
+                VStack(spacing: 10) {
                     CeilingChart(levels: model.shared.levels.map(\.value), tick: context.date)
+                    Text("Drag a dot to set that frequency's maximum. Click a label to hear it.")
+                        .font(.callout).foregroundStyle(.primary.opacity(0.72))
                     Gauges(shared: model.shared, tick: context.date)
                 }
             }
             HStack {
-                Text("Drag a dot to set that frequency's maximum. Click a label to hear it.")
-                    .font(.callout).foregroundStyle(.primary.opacity(0.72))
+                OutputPicker()
                 Spacer()
                 Button("Test again") { model.startTest() }.buttonStyle(.glass)
                 Button("Reset", role: .destructive) { model.reset() }.buttonStyle(.glass)
             }
         }
+    }
+}
+
+/// Chooses the Mac's output device; Soundz always follows it.
+struct OutputPicker: View {
+    @Environment(Model.self) private var model
+
+    var body: some View {
+        Picker("Output", selection: .init(get: { model.output }, set: { model.choose(output: $0) })) {
+            ForEach(model.outputs) { Text($0.name).tag($0.id) }
+        }
+        .frame(maxWidth: 290)
     }
 }
 

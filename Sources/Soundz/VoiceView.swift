@@ -23,6 +23,7 @@ struct VoiceView: View {
                 Slider(value: $voice.profile.pitch, in: -8...8, step: 0.5) { Text("Pitch") }.labelsHidden()
                 Text(voice.profile.pitch == 0 ? "Normal" : String(format: "%+.1f", voice.profile.pitch))
                     .monospacedDigit().frame(width: 56, alignment: .trailing)
+                sampleControls
             }
             HStack(spacing: 10) {
                 Picker("Microphone", selection: $voice.profile.microphone) {
@@ -31,7 +32,11 @@ struct VoiceView: View {
                 }
                 .frame(maxWidth: 290)
                 Spacer()
-                sampleControls
+                OutputPicker()
+            }
+            if voice.microphone?.isBluetooth == true {
+                Text("Bluetooth mics sound muffled. Your Mac's own microphone will be much clearer.")
+                    .font(.callout).foregroundStyle(.orange)
             }
             if let error = voice.driverError ?? voice.sampleError { Text(error).font(.callout).foregroundStyle(.red) }
         }
