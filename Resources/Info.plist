@@ -12,5 +12,7 @@
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAudioCaptureUsageDescription</key>
     <string>Soundz listens to your Mac's audio so it can keep each frequency below the limit you set. Nothing is recorded or sent anywhere.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Soundz changes how your voice sounds. Your voice stays on this Mac, and samples are forgotten when you quit.</string>
 </dict>
 </plist>

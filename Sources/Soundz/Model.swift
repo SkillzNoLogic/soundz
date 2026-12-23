@@ -58,6 +58,11 @@ struct Profile: Codable, Equatable {
         AudioObjectAddPropertyListenerBlock(HAL.system, &addr, .main) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.reconcile() }
         }
+        // If the audio system restarts, our tap is gone even though nothing else looks different.
+        var restarted = HAL.address(kAudioHardwarePropertyServiceRestarted)
+        AudioObjectAddPropertyListenerBlock(HAL.system, &restarted, .main) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.current = nil; self?.reconcile() }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.reconcile() }
         }

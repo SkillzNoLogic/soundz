@@ -1,18 +1,33 @@
 import SwiftUI
 
 struct RootView: View {
+    enum Tab: String { case hear, voice }
     @Environment(Model.self) private var model
+    @AppStorage("tab") private var tab = Tab.hear
 
     var body: some View {
         ZStack {
             switch model.screen {
             case .intro: IntroView()
             case .testing: TestView()
-            case .main: MainView()
+            case .main:
+                switch tab {
+                case .hear: MainView()
+                case .voice: VoiceView()
+                }
             }
         }
         .padding(.horizontal, 28).padding(.bottom, 26).padding(.top, 44)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) {
+            if model.screen == .main {
+                Picker("Section", selection: $tab) {
+                    Text("What I hear").tag(Tab.hear)
+                    Text("My voice").tag(Tab.voice)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize().padding(.top, 10)
+            }
+        }
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
         .ignoresSafeArea()                       // glass fills the title bar area too
         .frame(width: 660, height: 560)
@@ -34,7 +49,7 @@ private struct ClearWindow: NSViewRepresentable {
     func updateNSView(_ view: Probe, context: Context) {}
 }
 
-private extension View {
+extension View {
     func card() -> some View {
         padding(18).background(.primary.opacity(0.06), in: .rect(cornerRadius: 18))
     }
@@ -170,7 +185,6 @@ private struct CeilingChart: View {
     @Environment(Model.self) private var model
     let levels: [Float]
     let tick: Date
-    @State private var dragging: Int?
     private static let floor: Float = -70
 
     var body: some View {
@@ -185,12 +199,18 @@ private struct CeilingChart: View {
                         Path { $0.move(to: .init(x: caps[0].x, y: y)); $0.addLine(to: .init(x: caps[7].x, y: y)) }
                             .stroke(.primary.opacity(0.1), style: .init(lineWidth: 1, dash: [4, 5]))
                     }
-                    area(caps, to: 0).fill(.orange.opacity(0.16))
-                    area(live, to: size.height)
+                    smoothArea(caps, to: 0).fill(.orange.opacity(0.16))
+                    smoothArea(live, to: size.height)
                         .fill(.linearGradient(colors: [.blue.opacity(0.4), .blue.opacity(0.03)], startPoint: .top, endPoint: .bottom))
-                    curve(live).stroke(.blue, style: .init(lineWidth: 3, lineCap: .round))
-                    curve(caps).stroke(.orange, style: .init(lineWidth: 2, lineCap: .round, dash: [7, 5]))
-                    ForEach(0..<Bands.count, id: \.self) { i in handle(i, at: caps[i], size) }
+                    smoothCurve(live).stroke(.blue, style: .init(lineWidth: 3, lineCap: .round))
+                    smoothCurve(caps).stroke(.orange, style: .init(lineWidth: 2, lineCap: .round, dash: [7, 5]))
+                    ForEach(0..<Bands.count, id: \.self) { i in
+                        let value = model.profile.ceilings[i]
+                        BandHandle(position: caps[i], color: .orange, text: value >= 0 ? "No limit" : "\(Int(value.rounded())) dB",
+                                   label: "\(Bands.labels[i]) hertz maximum") { y in
+                            set(i, Float(y / size.height) * Self.floor)
+                        } step: { set(i, value + 2 * $0) }
+                    }
                 }
                 .coordinateSpace(.named("chart"))
             }
@@ -206,53 +226,58 @@ private struct CeilingChart: View {
         .card()
     }
 
-    private func handle(_ i: Int, at p: CGPoint, _ size: CGSize) -> some View {
-        let value = model.profile.ceilings[i]
-        let text = value >= 0 ? "No limit" : "\(Int(value.rounded())) dB"
-        return Circle().fill(.white).stroke(.orange, lineWidth: 3).frame(width: 15, height: 15)
-            .scaleEffect(dragging == i ? 1.3 : 1)
-            .frame(width: 40, height: 40).contentShape(.circle)
-            .overlay(alignment: .top) {
-                if dragging == i {
-                    Text(text).font(.caption.bold()).monospacedDigit().fixedSize()
-                        .padding(.horizontal, 8).padding(.vertical, 3).background(.orange, in: .capsule).foregroundStyle(.black)
-                        .offset(y: p.y < 40 ? 38 : -18)
-                }
-            }
-            .position(p)
-            .highPriorityGesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("chart"))
-                .onChanged { g in
-                    dragging = i
-                    model.profile.ceilings[i] = min(0, max(-60, Float(g.location.y / size.height) * Self.floor))
-                }
-                .onEnded { _ in dragging = nil })
-            .accessibilityElement()
-            .accessibilityLabel("\(Bands.labels[i]) hertz maximum").accessibilityValue(text)
-            .accessibilityAdjustableAction { direction in
-                model.profile.ceilings[i] = min(0, max(-60, value + (direction == .increment ? 2 : -2)))
-            }
-    }
+    private func set(_ i: Int, _ db: Float) { model.profile.ceilings[i] = min(0, max(-60, db)) }
 
     /// Bands are evenly spaced and centred over their labels.
     private func point(_ i: Int, _ db: Float, _ size: CGSize) -> CGPoint {
         CGPoint(x: size.width * (CGFloat(i) + 0.5) / CGFloat(Bands.count),
                 y: size.height * CGFloat(min(1, max(0, db / Self.floor))))
     }
-    private func curve(_ p: [CGPoint]) -> Path {
-        Path { path in
-            path.move(to: p[0])
-            for (a, b) in zip(p, p.dropFirst()) {
-                let mid = (a.x + b.x) / 2
-                path.addCurve(to: b, control1: .init(x: mid, y: a.y), control2: .init(x: mid, y: b.y))
-            }
+}
+
+/// A curve through evenly spaced points that never overshoots them.
+func smoothCurve(_ p: [CGPoint]) -> Path {
+    Path { path in
+        path.move(to: p[0])
+        for (a, b) in zip(p, p.dropFirst()) {
+            let mid = (a.x + b.x) / 2
+            path.addCurve(to: b, control1: .init(x: mid, y: a.y), control2: .init(x: mid, y: b.y))
         }
     }
-    private func area(_ p: [CGPoint], to y: CGFloat) -> Path {
-        var path = curve(p)
-        path.addLine(to: .init(x: p[p.count - 1].x, y: y))
-        path.addLine(to: .init(x: p[0].x, y: y))
-        path.closeSubpath()
-        return path
+}
+
+func smoothArea(_ p: [CGPoint], to y: CGFloat) -> Path {
+    var path = smoothCurve(p)
+    path.addLine(to: .init(x: p[p.count - 1].x, y: y))
+    path.addLine(to: .init(x: p[0].x, y: y))
+    path.closeSubpath()
+    return path
+}
+
+/// A dot you drag up and down. Expects a "chart" coordinate space around it.
+struct BandHandle: View {
+    let position: CGPoint, color: Color, text: String, label: String
+    let drag: (CGFloat) -> Void
+    let step: (Float) -> Void
+    @State private var dragging = false
+
+    var body: some View {
+        Circle().fill(.white).stroke(color, lineWidth: 3).frame(width: 15, height: 15)
+            .scaleEffect(dragging ? 1.3 : 1)
+            .frame(width: 40, height: 40).contentShape(.circle)
+            .overlay(alignment: .top) {
+                if dragging {
+                    Text(text).font(.caption.bold()).monospacedDigit().fixedSize()
+                        .padding(.horizontal, 8).padding(.vertical, 3).background(.white, in: .capsule).foregroundStyle(.black)
+                        .offset(y: position.y < 40 ? 38 : -18)
+                }
+            }
+            .position(position)
+            .highPriorityGesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("chart"))
+                .onChanged { dragging = true; drag($0.location.y) }
+                .onEnded { _ in dragging = false })
+            .accessibilityElement().accessibilityLabel(label).accessibilityValue(text)
+            .accessibilityAdjustableAction { step($0 == .increment ? 1 : -1) }
     }
 }
 

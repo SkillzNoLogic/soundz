@@ -22,11 +22,42 @@ enum HAL {
     static func defaultOutput() -> (id: AudioObjectID, uid: String, rate: Double)? {
         guard let id = get(system, address(kAudioHardwarePropertyDefaultOutputDevice), AudioObjectID(0)), id != 0,
               let rate = get(id, address(kAudioDevicePropertyNominalSampleRate), Float64(0)), rate > 0 else { return nil }
-        var addr = address(kAudioDevicePropertyDeviceUID)
-        var uid: Unmanaged<CFString>?
+        guard let uid = string(id, kAudioDevicePropertyDeviceUID) else { return nil }
+        return (id, uid, rate)
+    }
+
+    struct Device: Identifiable, Equatable {
+        let id: AudioObjectID, uid: String, name: String
+        let hasInput: Bool, hasOutput: Bool, isVirtual: Bool
+    }
+
+    static func devices() -> [Device] {
+        ids(kAudioHardwarePropertyDevices).compactMap { id in
+            guard let uid = string(id, kAudioDevicePropertyDeviceUID), let name = string(id, kAudioObjectPropertyName),
+                  !uid.hasPrefix("soundz."), !uid.hasPrefix("CADefaultDeviceAggregate") else { return nil }
+            func streams(_ scope: AudioObjectPropertyScope) -> Bool {
+                var addr = address(kAudioDevicePropertyStreams, scope), size: UInt32 = 0
+                return AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr && size > 0
+            }
+            return Device(id: id, uid: uid, name: name,
+                          hasInput: streams(kAudioObjectPropertyScopeInput), hasOutput: streams(kAudioObjectPropertyScopeOutput),
+                          isVirtual: get(id, address(kAudioDevicePropertyTransportType), UInt32(0)) == kAudioDeviceTransportTypeVirtual)
+        }
+    }
+
+    static func string(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) -> String? {
+        var addr = address(selector), value: Unmanaged<CFString>?
         var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &uid) == noErr, let uid else { return nil }
-        return (id, uid.takeRetainedValue() as String, rate)
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &value) == noErr else { return nil }
+        return value?.takeRetainedValue() as String?
+    }
+
+    private static func ids(_ selector: AudioObjectPropertySelector) -> [AudioObjectID] {
+        var addr = address(selector), size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(system, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
+        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(system, &addr, 0, nil, &size, &ids) == noErr else { return [] }
+        return Array(ids.prefix(Int(size) / MemoryLayout<AudioObjectID>.size))
     }
 
     /// Hardware volume in dB, or nil for devices without a volume control (HDMI, some DACs).
@@ -47,12 +78,8 @@ enum HAL {
 
     /// Whether any other app currently has an output stream open.
     static func otherAppsPlaying() -> Bool {
-        var addr = address(kAudioHardwarePropertyProcessObjectList), size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(system, &addr, 0, nil, &size) == noErr, size > 0 else { return false }
-        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(system, &addr, 0, nil, &size, &ids) == noErr else { return false }
         let me = ownProcess()
-        return ids.contains { $0 != me && (get($0, address(kAudioProcessPropertyIsRunningOutput), UInt32(0)) ?? 0) != 0 }
+        return ids(kAudioHardwarePropertyProcessObjectList).contains { $0 != me && (get($0, address(kAudioProcessPropertyIsRunningOutput), UInt32(0)) ?? 0) != 0 }
     }
 }
 
